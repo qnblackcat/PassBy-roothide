@@ -96,14 +96,6 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>testToast:</string>
-			<key>label</key>
-			<string>Test toast</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
 			<true/>
@@ -550,7 +542,15 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Reset</string>
+			<string>Troubleshooting</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>testToast:</string>
+			<key>label</key>
+			<string>Test toast</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -572,7 +572,8 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Developed by Giorgio Iavicoli</string>
+			<string>Developed by Giorgio Iavicoli
+Maintained by Đạt Nguyễn</string>
 			<key>footerAlignment</key>
 			<integer>0</integer>
 		</dict>
