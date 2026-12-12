@@ -1,9 +1,9 @@
 Package: com.giorgioiavicoli.passby
 Name: PassBy
 Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
-Version: 1.9.4
+Version: 1.9.5
 Architecture: iphoneos-arm
 Description: Bypass passcode in many ways, supports rootless & roothide jailbreaks on iOS 15+
-Maintainer: Giorgio Iavicoli & Qn
+Maintainer: Qn <qnblackcat@gmail.com>
 Author: Giorgio Iavicoli
 Section: Tweaks
