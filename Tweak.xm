@@ -77,6 +77,8 @@ static NSDate   *   lastUnlock          = nil;
 static NSObject *   WiFiGracePeriodSyncObj;
 static NSObject *   BTGracePeriodSyncObj;
 static NSObject *   ManuallyDisabledSyncObj;
+static NSObject *   DisabledTimeSyncObj;
+static NSObject *   PasscodeSyncObj;
 
 #define PLIST_PATH      jbroot("/var/mobile/Library/Preferences/com.giorgioiavicoli.passby.plist")
 #define WIFI_PLIST_PATH jbroot("/var/mobile/Library/Preferences/com.giorgioiavicoli.passbynets.plist")
@@ -113,7 +115,7 @@ static void resetToastReasonIfLeft()
     }
 }
 
-BOOL isDeviceLocked();
+static BOOL isDeviceLocked();
 static void startRelockTimer(NSTimeInterval seconds);
 
 static void unlockedWithGuest()
@@ -129,7 +131,8 @@ static void unlockedWithGuest()
             unlockedWithTimeout = YES;
             if (guestTimeout > 0)
                 startRelockTimer(guestTimeout * 60);
-            showToast(@"person.fill", @"PassBy: Guest");
+            if (showUnlockToast)
+                showToast(@"person.fill", @"PassBy: Guest");
         }
     );
 }
@@ -149,8 +152,34 @@ static void showUnlockToastIfNeeded(PBUnlockReason reason)
     lastToastReason = reason;
 }
 
+static BOOL ensureUUID();
+
+// truePasscode is read and written from several threads: never touch the
+// ivar directly. The getter returns a retained+autoreleased snapshot, so
+// callers keep a valid string even if it is replaced meanwhile.
+static NSString * getTruePasscode()
+{
+    @synchronized(PasscodeSyncObj) {
+        return [[truePasscode retain] autorelease];
+    }
+}
+
+static void setTruePasscode(NSString * passcode)
+{
+    @synchronized(PasscodeSyncObj) {
+        if (passcode == truePasscode)
+            return;
+        [truePasscode release];
+        truePasscode = [passcode copy];
+    }
+}
+
 static void savePasscodeToFile()
 {
+    NSString * passcode = getTruePasscode();
+    if (!passcode || !ensureUUID())
+        return;
+
     NSMutableDictionary * passByDict =
         [   [NSMutableDictionary alloc]
             initWithContentsOfFile:@(PLIST_PATH)
@@ -158,16 +187,18 @@ static void savePasscodeToFile()
 
     NSData * passcodeData =
         AES128Encrypt(
-            [truePasscode
+            [passcode
                 dataUsingEncoding:NSUTF8StringEncoding
             ], UUID
         );
 
-    [passByDict
-        setObject:passcodeData
-        forKey:@"passcode"
-    ];
-    [passByDict writeToFile:@(PLIST_PATH) atomically:YES];
+    if (passcodeData) {
+        [passByDict
+            setObject:passcodeData
+            forKey:@"passcode"
+        ];
+        [passByDict writeToFile:@(PLIST_PATH) atomically:YES];
+    }
     [passByDict release];
 }
 
@@ -182,9 +213,9 @@ static void unlockedWithPrimary(NSString * passcode)
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
         ^{
             isInSOSMode = NO;
-            if (!truePasscode || ![truePasscode isEqualToString:passcode]) {
-                [truePasscode release];
-                truePasscode = [passcode copy];
+            NSString * current = getTruePasscode();
+            if (!current || ![current isEqualToString:passcode]) {
+                setTruePasscode(passcode);
                 if (savePasscode) {
                     savePasscodeToFile();
                 }
@@ -223,11 +254,13 @@ static void startRelockTimer(NSTimeInterval seconds)
                 [NSTimer
                     scheduledTimerWithTimeInterval:seconds
                     repeats:NO
-                    block:^(NSTimer *)
+                    block:^(NSTimer * timer)
                     {
-                        [graceTimeoutTimer invalidate];
-                        [graceTimeoutTimer release];
-                        graceTimeoutTimer = nil;
+                        // Main queue only; ignore a timer that was already replaced
+                        if (timer == graceTimeoutTimer) {
+                            [graceTimeoutTimer release];
+                            graceTimeoutTimer = nil;
+                        }
                         [[SpringBoard sharedApplication] _simulateLockButtonPress];
                     }
                 ] retain
@@ -236,20 +269,17 @@ static void startRelockTimer(NSTimeInterval seconds)
     );
 }
 
+// Main queue only (shares unlockedWithTimeout with lockstateChanged)
 static void unlockedWithSecondary()
 {
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-        ^{
-            if (first.isGracePeriod
-            || second.isGracePeriod
-            || (passcodeLength == 6 && last.isGracePeriod)
-            ) {
-                unlockedWithTimeout = YES;
-                if (digitsGracePeriod)
-                    startRelockTimer(digitsGracePeriod);
-            }
-        }
-    );
+    if (first.isGracePeriod
+    || second.isGracePeriod
+    || (passcodeLength == 6 && last.isGracePeriod)
+    ) {
+        unlockedWithTimeout = YES;
+        if (digitsGracePeriod)
+            startRelockTimer(digitsGracePeriod);
+    }
 }
 
 static void unlockedWithMagic()
@@ -274,7 +304,7 @@ static void unlockedWithMagic()
 - (unsigned long long)lockState;
 @end
 
-BOOL isDeviceLocked()
+static BOOL isDeviceLocked()
 {
     return
         [   [SBLockStateAggregator
@@ -295,12 +325,13 @@ static BOOL passcodeChecksOut(NSString * passcode)
 
 static BOOL checkAttemptedUnlock(NSString * passcode)
 {
+    NSString * current = getTruePasscode();
     @synchronized(ManuallyDisabledSyncObj) {
         return useMagicPasscode
-        && truePasscode
-        && [truePasscode length]
+        && current
+        && [current length]
         && [passcode length] == passcodeLength
-        && ![passcode isEqualToString:truePasscode]
+        && ![passcode isEqualToString:current]
         && !isInSOSMode
         && !isManuallyDisabled
         && !isDisabledUntilNext
@@ -311,12 +342,13 @@ static BOOL checkAttemptedUnlock(NSString * passcode)
 
 static BOOL checkGuestUnlock(NSString * passcode)
 {
+    NSString * current = getTruePasscode();
     @synchronized(ManuallyDisabledSyncObj) {
         return useGuestPasscode
         && guestPasscodeHash
-        && truePasscode
-        && [truePasscode length]
-        && ![passcode isEqualToString:truePasscode]
+        && current
+        && [current length]
+        && ![passcode isEqualToString:current]
         && !isInSOSMode
         && !isManuallyDisabled
         && !isTemporaryDisabled()
@@ -336,7 +368,7 @@ static BOOL unlockDevice()
 {
     return
     [   [SBLockScreenManager sharedInstance]
-        _attemptUnlockWithPasscode:truePasscode
+        _attemptUnlockWithPasscode:getTruePasscode()
         finishUIUnlock: NO
     ];
 }
@@ -360,14 +392,14 @@ static BOOL unlockDevice()
         guestUnlockTime = CFAbsoluteTimeGetCurrent();
 
         // Never forward the guest code itself: it would count as a failed attempt
-        BOOL result = %orig(truePasscode, arg2, arg3, arg4);
+        BOOL result = %orig(getTruePasscode(), arg2, arg3, arg4);
         unlockedWithGuest();
         return result;
     }
 
     if (checkAttemptedUnlock(passcode)) {
         // Never forward the magic code itself: it would count as a failed attempt
-        BOOL result = %orig(truePasscode, arg2, arg3, arg4);
+        BOOL result = %orig(getTruePasscode(), arg2, arg3, arg4);
         unlockedWithMagic();
         return result;
     }
@@ -393,7 +425,8 @@ static BOOL unlockDevice()
     if (isTweakEnabled) {
         UILabel * label = MSHookIvar<UILabel *>(self, "_statusTitleView");
 
-        if (!truePasscode || ![truePasscode length]) {
+        NSString * current = getTruePasscode();
+        if (!current || ![current length]) {
             label.text = @"PassBy requires passcode";
         } else if (showLastUnlock && lastUnlock) {
             NSMutableString * str = [NSMutableString stringWithString:@"Last unlock was at "];
@@ -548,7 +581,7 @@ static BOOL isUsingWatch()
 
 
 
-uint64_t getState(char const * const name)
+static uint64_t getState(char const * const name)
 {
     int token;
     notify_register_check(name, &token);
@@ -572,8 +605,7 @@ static void displayStatusChanged(
 
                 if (!getState("com.apple.iokit.hid.displayStatus")
                 || !isDeviceLocked()
-                || !truePasscode
-                || ![truePasscode length]
+                || ![getTruePasscode() length]
                 )
                     return;
 
@@ -603,7 +635,8 @@ static void lockstateChanged(
     CFStringRef name, void const * object, CFDictionaryRef userInfo)
 {
     if (isTweakEnabled) {
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0),
+        // Main queue: serialises handlers and owns graceTimeoutTimer
+        dispatch_async(dispatch_get_main_queue(),
             ^{
                 BOOL lockedState = isDeviceLocked();
 
@@ -730,15 +763,15 @@ static void passBySettingsChanged(
 
     NSData * passcodeData = [passByDict valueForKey:@"passcode"];
 
+    ensureUUID();
+
     if (passcodeData && [passcodeData length]) {
-        truePasscode =
-            [   [NSString alloc]
-                initWithData:AES128Decrypt(passcodeData, UUID)
-                encoding:NSUTF8StringEncoding
-            ];
+        NSString * decrypted = AES128DecryptString(passcodeData, UUID);
+        if (decrypted) {
+            setTruePasscode(decrypted);
+        }
     } else if (savePasscode
-    && truePasscode
-    && [truePasscode length] == passcodeLength
+    && [getTruePasscode() length] == passcodeLength
     ) {
         savePasscodeToFile();
     }
@@ -840,19 +873,62 @@ static void setDarwinNCObserver(CFNotificationCenterRef notification_center, CFN
     CFNotificationCenterAddObserver(notification_center, NULL, callback, name, NULL, (CFNotificationSuspensionBehavior) NULL);
 }
 
-static void getUUID()
+static BOOL ensureUUID()
 {
-    unsigned char * buffer = (unsigned char *) malloc(16);
-    [   [[UIDevice currentDevice] identifierForVendor]
-        getUUIDBytes:buffer
-    ];
-    UUID = [[NSData alloc] initWithBytes:buffer length:16];
-    free(buffer);
+    if (UUID)
+        return YES;
+
+    NSUUID * vendorID = [[UIDevice currentDevice] identifierForVendor];
+    if (!vendorID)
+        return NO;
+
+    uuid_t bytes;
+    [vendorID getUUIDBytes:bytes];
+    UUID = [[NSData alloc] initWithBytes:bytes length:sizeof(bytes)];
+    return YES;
+}
+
+static void registerWiFiLinkCallback(int attemptsLeft)
+{
+    void * wifiLibHandle = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
+    if (!wifiLibHandle)
+        return;
+
+    WiFiRegisterLinkCallback_t WiFiRegisterLinkCallback_sym;
+    *(void **) (&WiFiRegisterLinkCallback_sym) = dlsym(wifiLibHandle, "WiFiDeviceClientRegisterLinkCallback");
+    if (!WiFiRegisterLinkCallback_sym)
+        return;
+
+    // MSHookIvar on nil dereferences address 0, so check the manager first
+    SBWiFiManager * wifiManager = [SBWiFiManager sharedInstance];
+    WiFiDeviceClientRef device  = wifiManager
+        ? MSHookIvar<WiFiDeviceClientRef>(wifiManager, "_device")
+        : NULL;
+
+    if (device) {
+        (*WiFiRegisterLinkCallback_sym)(device, _WiFiLinkDidChange, NULL);
+    } else if (attemptsLeft > 0) {
+        // WiFi manager may not be ready this early in SpringBoard; retry shortly
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+            dispatch_get_main_queue(),
+            ^{ registerWiFiLinkCallback(attemptsLeft - 1); }
+        );
+    }
 }
 
 %ctor
 {
+    // Must be loaded before %init, or hooks on its classes are silently skipped
+    dlopen("/System/Library/PrivateFrameworks/SpringBoardUIServices.framework/SpringBoardUIServices", RTLD_LAZY);
+
     %init;
+
+    WiFiGracePeriodSyncObj  = [NSObject new];
+    BTGracePeriodSyncObj    = [NSObject new];
+    ManuallyDisabledSyncObj = [NSObject new];
+    DisabledTimeSyncObj     = [NSObject new];
+    PasscodeSyncObj         = [NSObject new];
 
     {   // Set event-listener callbacks
         CFNotificationCenterRef notification_center = CFNotificationCenterGetDarwinNotifyCenter();
@@ -863,13 +939,11 @@ static void getUUID()
         setDarwinNCObserver(notification_center, flipSwitchOn,           CFSTR("com.giorgioiavicoli.passbyflipswitch/on"));
         setDarwinNCObserver(notification_center, flipSwitchOff,          CFSTR("com.giorgioiavicoli.passbyflipswitch/off"));
 
-        dlopen("/System/Library/PrivateFrameworks/SpringBoardUIServices.framework/SpringBoardUIServices", RTLD_LAZY);
-
         setDarwinNCObserver(notification_center, displayStatusChanged,   CFSTR("com.apple.iokit.hid.displayStatus"));
         setDarwinNCObserver(notification_center, lockstateChanged,       CFSTR("com.apple.springboard.lockstate"));
     }
     
-    getUUID();
+    ensureUUID();
 
     passBySettingsChanged(NULL, NULL, NULL, NULL, NULL);
     passByWiFiListChanged(NULL, NULL, NULL, NULL, NULL);
@@ -883,26 +957,9 @@ static void getUUID()
     isDisabledUntilNext = NO;
     lastLockedState     = YES;
 
-    WiFiGracePeriodSyncObj  = [NSObject new];
-    BTGracePeriodSyncObj    = [NSObject new];
-    ManuallyDisabledSyncObj = [NSObject new];
-
     if (savePasscode) {
         loadAllGracePeriods();
     }
 
-    void* wifiLibHandle = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
-    if (wifiLibHandle) {
-        WiFiRegisterLinkCallback_t WiFiRegisterLinkCallback_sym;
-        *(void **) (&WiFiRegisterLinkCallback_sym) = dlsym(wifiLibHandle, "WiFiDeviceClientRegisterLinkCallback");
-        if(WiFiRegisterLinkCallback_sym) {
-            WiFiDeviceClientRef _device = 
-                MSHookIvar<WiFiDeviceClientRef>(
-                    [SBWiFiManager sharedInstance], "_device"
-                );
-            if (_device) {
-                (*WiFiRegisterLinkCallback_sym)(_device, _WiFiLinkDidChange, NULL);
-            }
-        }
-    }
+    registerWiFiLinkCallback(6);
 }

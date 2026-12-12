@@ -1,7 +1,7 @@
 #ifndef PASSBYDIGITSHELPER_H
 #define PASSBYDIGITSHELPER_H
 
-NSString * stringFromDateAndFormat(NSDate * date, NSString * format)
+static NSString * stringFromDateAndFormat(NSDate * date, NSString * format)
 {
     NSDateFormatter *formatter = [NSDateFormatter new];
     [formatter setLocale:[NSLocale currentLocale]];
@@ -13,7 +13,7 @@ NSString * stringFromDateAndFormat(NSDate * date, NSString * format)
     return string;
 }
 
-NSDate * dateFromStringAndFormat(NSString * string, NSString * format)
+static NSDate * dateFromStringAndFormat(NSString * string, NSString * format)
 {
     NSDateFormatter *formatter = [NSDateFormatter new];
     [formatter setLocale:[NSLocale currentLocale]];
@@ -25,7 +25,7 @@ NSDate * dateFromStringAndFormat(NSString * string, NSString * format)
     return date;
 }
 
-BOOL evalDateTimeHelper(NSString * format, char d0, char d1, BOOL reversed)
+static BOOL evalDateTimeHelper(NSString * format, char d0, char d1, BOOL reversed)
 {
     if (reversed) {
         char tmp = d0;
@@ -126,7 +126,7 @@ enum DigitConfig : int {
     CONFIG_CUSTOM   = 7
 };
 
-void parseDigitsConfiguration(struct Digits * digits,
+static void parseDigitsConfiguration(struct Digits * digits,
     NSString * custom, int config, BOOL reversed)
 {
     digits->reversed        = reversed;
@@ -172,7 +172,7 @@ struct Time {
     int hours, minutes;
 };
 
-BOOL parseTime(struct Time * time, NSString * timeString)
+static BOOL parseTime(struct Time * time, NSString * timeString)
 {
     char h0, h1, m0, m1;
     if ([timeString length] == 4) {

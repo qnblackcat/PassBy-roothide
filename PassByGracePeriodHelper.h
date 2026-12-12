@@ -79,10 +79,8 @@ static void saveAllGracePeriods()
                     dataUsingEncoding:NSUTF8StringEncoding
                 ], UUID
             );
-        [gracePeriods
-            setObject:GPData
-            forKey:@"gp"
-        ];
+        if (GPData)
+            [gracePeriods setObject:GPData forKey:@"gp"];
     }
 
     @synchronized(WiFiGracePeriodSyncObj) {
@@ -93,10 +91,8 @@ static void saveAllGracePeriods()
                         dataUsingEncoding:NSUTF8StringEncoding
                     ], UUID
                 );
-            [gracePeriods
-                setObject:WiFiGPData
-                forKey:@"gpwifi"
-            ];
+            if (WiFiGPData)
+                [gracePeriods setObject:WiFiGPData forKey:@"gpwifi"];
         }
     }
 
@@ -108,10 +104,8 @@ static void saveAllGracePeriods()
                         dataUsingEncoding:NSUTF8StringEncoding
                     ], UUID
                 );
-            [gracePeriods
-                setObject:BTGPData
-                forKey:@"gpbt"
-            ];
+            if (BTGPData)
+                [gracePeriods setObject:BTGPData forKey:@"gpbt"];
         }
     }
 
@@ -132,14 +126,10 @@ static void loadAllGracePeriods()
         if (useGracePeriod 
         && (GPData = [gracePeriods valueForKey:@"gp"])
         ) {
-            NSString * GPString =
-                [   [NSString alloc]
-                    initWithData:AES128Decrypt(GPData, UUID)
-                    encoding:NSUTF8StringEncoding
-                ];
+            NSString * GPString = [AES128DecryptString(GPData, UUID) retain];
 
             gracePeriodEnds =
-                [   dateFromStringAndFormat(GPString, @"ddMMyyyyHHmmss")
+                [   (GPString ? dateFromStringAndFormat(GPString, @"ddMMyyyyHHmmss") : nil)
                     copy
                 ];
 
@@ -151,15 +141,11 @@ static void loadAllGracePeriods()
         if (useGracePeriodOnWiFi 
         && (WiFiGPData = [gracePeriods valueForKey:@"gpwifi"])
         ) {
-            NSString * WiFiGPString =
-                [   [NSString alloc]
-                    initWithData:AES128Decrypt(WiFiGPData, UUID)
-                    encoding:NSUTF8StringEncoding
-                ];
+            NSString * WiFiGPString = [AES128DecryptString(WiFiGPData, UUID) retain];
 
             @synchronized(WiFiGracePeriodSyncObj) {
                 gracePeriodWiFiEnds =
-                    [   dateFromStringAndFormat(WiFiGPString, @"ddMMyyyyHHmmss")
+                    [   (WiFiGPString ? dateFromStringAndFormat(WiFiGPString, @"ddMMyyyyHHmmss") : nil)
                         copy
                     ];
             }
@@ -172,14 +158,10 @@ static void loadAllGracePeriods()
         if (useGracePeriodOnBT
         && (BTGPData = [gracePeriods valueForKey:@"gpbt"])
         ) {
-            NSString * BTPString =
-                [   [NSString alloc]
-                    initWithData:AES128Decrypt(BTGPData, UUID)
-                    encoding:NSUTF8StringEncoding
-                ];
+            NSString * BTPString = [AES128DecryptString(BTGPData, UUID) retain];
             @synchronized(BTGracePeriodSyncObj) {
                 gracePeriodBTEnds =
-                    [   dateFromStringAndFormat(BTPString, @"ddMMyyyyHHmmss")
+                    [   (BTPString ? dateFromStringAndFormat(BTPString, @"ddMMyyyyHHmmss") : nil)
                         copy
                     ];
             }
@@ -193,28 +175,31 @@ static void loadAllGracePeriods()
 
 static void refreshDisabledInterval()
 {
-    [currentDay         release];
-    [disableFromDate    release];
-    [disableToDate      release];
+    @synchronized(DisabledTimeSyncObj) {
+        [currentDay         release];
+        [disableFromDate    release];
+        [disableToDate      release];
 
-    currentDay = [NSDate new];
+        currentDay = [NSDate new];
 
-    disableFromDate =
-        [   [NSCalendar currentCalendar]
-            dateBySettingHour:  disableFromTime.hours
-            minute:             disableFromTime.minutes
-            second:0
-            ofDate:currentDay
-            options:NSCalendarMatchFirst
-        ];
-    disableToDate =
-        [   [NSCalendar currentCalendar]
-            dateBySettingHour:  disableToTime.hours
-            minute:             disableToTime.minutes
-            second:0
-            ofDate:currentDay
-            options:NSCalendarMatchFirst
-        ];
+        // dateBySettingHour: returns autoreleased objects; retain what we keep
+        disableFromDate =
+            [[  [NSCalendar currentCalendar]
+                dateBySettingHour:  disableFromTime.hours
+                minute:             disableFromTime.minutes
+                second:0
+                ofDate:currentDay
+                options:NSCalendarMatchFirst
+            ] retain];
+        disableToDate =
+            [[  [NSCalendar currentCalendar]
+                dateBySettingHour:  disableToTime.hours
+                minute:             disableToTime.minutes
+                second:0
+                ofDate:currentDay
+                options:NSCalendarMatchFirst
+            ] retain];
+    }
 }
 
 static BOOL isTemporaryDisabled()
@@ -222,26 +207,31 @@ static BOOL isTemporaryDisabled()
     if (!disableDuringTime)
         return NO;
 
-    if (keepDisabledAfterTime && isKeptDisabled)
-        return YES;
+    @synchronized(DisabledTimeSyncObj) {
+        if (keepDisabledAfterTime && isKeptDisabled)
+            return YES;
 
-    NSDate * currentDate = [NSDate date];
-    if (
-    ![  [NSCalendar currentCalendar]
-        isDate:currentDate
-        inSameDayAsDate:currentDay
-    ]) {
-        refreshDisabledInterval();
-    }
+        NSDate * currentDate = [NSDate date];
+        if (!currentDay
+        || ![   [NSCalendar currentCalendar]
+                isDate:currentDate
+                inSameDayAsDate:currentDay
+        ]) {
+            refreshDisabledInterval();
+        }
 
-    if ([disableFromDate compare:disableToDate] == NSOrderedAscending
-            ? [disableFromDate compare:currentDate] == NSOrderedAscending
-                && [currentDate compare:disableToDate] == NSOrderedAscending
-            : [disableFromDate compare:currentDate] == NSOrderedAscending
-                || [currentDate compare:disableToDate] == NSOrderedAscending
-    ) {
-        isKeptDisabled = keepDisabledAfterTime;
-        return YES;
+        if (!disableFromDate || !disableToDate)
+            return NO;
+
+        if ([disableFromDate compare:disableToDate] == NSOrderedAscending
+                ? [disableFromDate compare:currentDate] == NSOrderedAscending
+                    && [currentDate compare:disableToDate] == NSOrderedAscending
+                : [disableFromDate compare:currentDate] == NSOrderedAscending
+                    || [currentDate compare:disableToDate] == NSOrderedAscending
+        ) {
+            isKeptDisabled = keepDisabledAfterTime;
+            return YES;
+        }
     }
 
     return NO;
